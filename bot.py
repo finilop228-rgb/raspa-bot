@@ -8,6 +8,7 @@ import urllib.parse
 import urllib3
 import requests
 import pymupdf as fitz
+from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
@@ -16,6 +17,7 @@ from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
+URL = "https://uugk.ru"
 GROUP_NAME = "ИС120Д"
 TZ_CHEL = datetime.timezone(datetime.timedelta(hours=5))
 
@@ -31,7 +33,6 @@ DAYS_RU = {
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
     "Accept-Language": "ru-RU,ru;q=0.9",
     "Referer": "https://uugk.ru",
 }
@@ -48,63 +49,31 @@ keyboard = ReplyKeyboardMarkup(
 )
 
 def download_pdf(url):
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=15, verify=False)
-        if r.status_code == 200 and r.content.startswith(b"%PDF"):
-            return r.content
-    except Exception:
-        pass
-    try:
-        r = requests.get(f"https://corsproxy.io?{urllib.parse.quote(url, safe='')}", timeout=20)
-        if r.status_code == 200 and r.content.startswith(b"%PDF"):
-            return r.content
-    except Exception:
-        pass
-    r = requests.get(f"https://allorigins.win{urllib.parse.quote(url, safe='')}", timeout=25)
+    r = requests.get(url, headers=HEADERS, timeout=20, verify=False)
     r.raise_for_status()
     return r.content
 
 def find_kreativ_pdf():
-    for page_url in ["https://uugk.ru", "https://uugk.ru"]:
-        try:
-            r = requests.get(page_url, headers=HEADERS, timeout=15, verify=False)
-            if r.status_code == 200:
-                text = r.text.replace("\\/", "/")
-                pdfs = re.findall(r'https?://[^\s"\'<>()\]]+\.pdf', text, re.IGNORECASE)
-                for link in pdfs:
-                    decoded = urllib.parse.unquote(link)
-                    if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
-                        return decoded.split("/")[-1], link
-        except Exception:
-            pass
-
-    try:
-        proxy_resp = requests.get("https://r.jina.ai/https://uugk.ru", timeout=20)
-        if proxy_resp.status_code == 200:
-            pdfs = re.findall(r'https?://[^\s"\'<>()\]]+\.pdf', proxy_resp.text, re.IGNORECASE)
-            for link in pdfs:
-                decoded = urllib.parse.unquote(link)
-                if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
-                    return decoded.split("/")[-1], link
-    except Exception:
-        pass
-
-    today = datetime.datetime.now(TZ_CHEL).date()
-    monday = today - datetime.timedelta(days=today.weekday())
-    for week_offset in [0, 7, -7]:
-        mon = monday + datetime.timedelta(days=week_offset)
-        sat = mon + datetime.timedelta(days=5)
-        d1, d2 = mon.strftime("%d.%m.%Y"), sat.strftime("%d.%m.%Y")
-        base = f"https://uugk.ru{d1}-po-{d2}-ok-kreativ"
-        for url in [f"{base}-4.pdf", f"{base}.pdf"] + [f"{base}-{i}.pdf" for i in range(1, 10)]:
-            try:
-                content = download_pdf(url)
-                if content and content.startswith(b"%PDF"):
-                    return f"{d1} — {d2}", url
-            except Exception:
-                continue
-
+    resp = requests.get(URL, headers=HEADERS, timeout=15, verify=False)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if ".pdf" in href.lower():
+            if href.startswith("/"):
+                href = "https://uugk.ru" + href
+            elif not href.startswith("http"):
+                href = "https://uugk.ru" + href
+            link_text = a.get_text(" ", strip=True)
+            decoded_href = urllib.parse.unquote(href)
+            parent_text = a.parent.get_text(" ", strip=True) if a.parent else ""
+            search_area = f"{link_text} {decoded_href} {parent_text}".lower()
+            if "креатив" in search_area or "kreativ" in search_area:
+                title = link_text if link_text else decoded_href.split("/")[-1]
+                return title, href
     return None, None
+
 def parse_day_for_group(pdf_bytes, target_day_name):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     lessons = []
@@ -296,7 +265,7 @@ async def handle_day_request(message: types.Message, offset_days: int):
         await message.answer_photo(photo, caption=f"📅 {day_name.capitalize()} ({date_str}) — выходной день!")
         return
 
-    wait_msg = await message.answer(f"⏳ Загружаю терминал для {GROUP_NAME} на {day_name.lower()} ({date_str})...")
+    wait_msg = await message.answer(f"⏳ Загружаю расписание для {GROUP_NAME} на {day_name.lower()} ({date_str})...")
     try:
         title, url = find_kreativ_pdf()
         if not url:
