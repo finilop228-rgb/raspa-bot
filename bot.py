@@ -4,20 +4,18 @@ import re
 import urllib.parse
 import requests
 import pymupdf as fitz
+from bs4 import BeautifulSoup
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
 
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
 PAGE_URL = "https://uugk.ru"
-WP_API_URL = "https://uugk.ru"
 GROUP_NAME = "ИС120Д"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "application/json,text/html,*/*;q=0.8",
     "Accept-Language": "ru-RU,ru;q=0.9",
-    "Referer": "https://uugk.ru",
 }
 
 bot = Bot(token=TOKEN)
@@ -32,39 +30,40 @@ keyboard = ReplyKeyboardMarkup(
 )
 
 def find_kreativ_pdf():
-    # Способ 1: пробуем забрать напрямую через WordPress API (отдаёт самые свежие файлы первыми)
+    # 1. Проверяем WordPress API медиафайлов (без фильтра поиска, берем 30 последних)
     try:
-        api_resp = requests.get(WP_API_URL, headers=HEADERS, timeout=15)
-        if api_resp.status_code == 200:
-            items = api_resp.json()
-            for item in items:
-                source_url = item.get("source_url", "")
-                title = item.get("title", {}).get("rendered", "") or source_url.split("/")[-1]
-                if source_url.lower().endswith(".pdf") and ("kreativ" in source_url.lower() or "креатив" in title.lower()):
-                    return title, source_url, ""
+        r = requests.get("https://uugk.ru", headers=HEADERS, timeout=15)
+        if r.status_code == 200:
+            for item in r.json():
+                src = item.get("source_url", "")
+                title = item.get("title", {}).get("rendered", "")
+                if ".pdf" in src.lower() and ("kreativ" in src.lower() or "креатив" in title.lower()):
+                    return title or src.split("/")[-1], src, ""
     except Exception:
         pass
 
-    # Способ 2: парсим саму страницу расписания
+    # 2. Проверяем саму страницу: ищем PDF, iframe, облака (Яндекс, Google, VK)
     resp = requests.get(PAGE_URL, headers=HEADERS, timeout=20)
     html = resp.text.replace("\\/", "/")
-    raw_links = re.findall(r'(?:https?://[^\s"\'<>]+|/[a-zA-Z0-9_./%-]+)\.pdf', html, re.IGNORECASE)
-    
-    seen = set()
-    all_pdfs = []
-    for link in raw_links:
-        if link.startswith("/"):
-            link = "https://uugk.ru" + link
-        if link in seen:
-            continue
-        seen.add(link)
+    soup = BeautifulSoup(html, "html.parser")
+
+    # Ищем прямые PDF
+    pdfs = re.findall(r'https?://[^\s"\'<>]+\.pdf', html, re.IGNORECASE)
+    for link in pdfs:
         decoded = urllib.parse.unquote(link)
-        filename = decoded.split("/")[-1]
-        all_pdfs.append((filename, link))
         if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
-            return filename, link, ""
-            
-    return None, all_pdfs, f"HTTP {resp.status_code}: {html[:250]}"
+            return decoded.split("/")[-1], link, ""
+
+    # Собираем все внешние ссылки и iframe внутри контента страницы, чтобы понять, где лежит расписание
+    interesting = []
+    for tag in soup.find_all(["a", "iframe"], href=True) + soup.find_all("iframe", src=True):
+        url = tag.get("href") or tag.get("src") or ""
+        text = tag.get_text(" ", strip=True)
+        if any(k in url.lower() or k in text.lower() for k in ["pdf", "креатив", "распис", "disk.yandex", "drive.google", "docs.google", "vk.com", "cloud.mail", "uploads"]):
+            interesting.append(f"{text[:40]} -> {url}")
+
+    debug = "\n".join(dict.fromkeys(interesting))[:3500]
+    return None, None, debug or "На странице не найдено ни PDF, ни iframe, ни облачных ссылок."
 
 def render_group_images(pdf_bytes):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -86,46 +85,39 @@ async def start_handler(message: types.Message):
 
 @dp.message(F.text == "📄 Скачать PDF ОК Креатив")
 async def send_pdf(message: types.Message):
-    await message.answer("Ищу свежий файл на сайте ЮУГК...")
+    await message.answer("Проверяю источник расписания на сайте ЮУГК...")
     try:
-        title, data, debug_info = find_kreativ_pdf()
-        if title:
-            resp = requests.get(data, headers=HEADERS, timeout=20)
+        title, url, debug = find_kreativ_pdf()
+        if url:
+            resp = requests.get(url, headers=HEADERS, timeout=20)
             resp.raise_for_status()
             doc = BufferedInputFile(resp.content, filename="Raspisanie_Kreativ.pdf")
             await message.answer_document(doc, caption=f"📌 {title}")
         else:
-            if not data:
-                await message.answer(f"PDF не найдены. Ответ сервера:\n`{debug_info}`")
-            else:
-                links_list = "\n".join([f"• {t}: {u}" for t, u in data[:10]])
-                await message.answer(f"Найдены файлы:\n\n{links_list}")
+            await message.answer(f"Прямой PDF не сработал. Вот что нашлось на странице расписания:\n\n{debug}")
     except Exception as e:
-        await message.answer(f"Ошибка при загрузке: {e}")
+        await message.answer(f"Ошибка: {e}")
 
 @dp.message(F.text == "🖼 Расписание ИС120Д (фото)")
 async def send_schedule_photo(message: types.Message):
     await message.answer("Готовлю картинку с расписанием для ИС120Д...")
     try:
-        title, data, _ = find_kreativ_pdf()
-        if not title:
-            await message.answer("Файл для ОК «Креатив» не найден. Нажми «📄 Скачать PDF ОК Креатив» для проверки.")
+        title, url, _ = find_kreativ_pdf()
+        if not url:
+            await message.answer("Файл для ОК «Креатив» пока не определился. Нажми «📄 Скачать PDF ОК Креатив», чтобы увидеть ссылки со страницы.")
             return
-            
-        resp = requests.get(data, headers=HEADERS, timeout=20)
+        resp = requests.get(url, headers=HEADERS, timeout=20)
         resp.raise_for_status()
-        
         images = render_group_images(resp.content)
         if not images:
             await message.answer(f"Страница с группой {GROUP_NAME} не найдена в файле {title}.")
             return
-            
         for idx, img_bytes in enumerate(images):
             photo = BufferedInputFile(img_bytes, filename=f"raspisanie_{idx+1}.png")
             caption = f"📌 {title} (группа {GROUP_NAME})" if idx == 0 else None
             await message.answer_photo(photo, caption=caption)
     except Exception as e:
-        await message.answer(f"Не удалось сделать картинку: {e}")
+        await message.answer(f"Ошибка: {e}")
 
 async def main():
     await dp.start_polling(bot)
