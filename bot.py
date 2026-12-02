@@ -49,7 +49,6 @@ keyboard = ReplyKeyboardMarkup(
 )
 
 def fetch_via_proxies(target_url, is_pdf=False):
-    # 1. Прямой запрос
     try:
         r = requests.get(target_url, headers=HEADERS, timeout=15, verify=False)
         if r.status_code == 200:
@@ -60,7 +59,6 @@ def fetch_via_proxies(target_url, is_pdf=False):
 
     encoded = urllib.parse.quote(target_url, safe="")
 
-    # 2. Через allorigins.win
     try:
         p1 = "https://allorigins.win" + "/raw?url=" + encoded
         r = requests.get(p1, timeout=20)
@@ -70,7 +68,6 @@ def fetch_via_proxies(target_url, is_pdf=False):
     except Exception:
         pass
 
-    # 3. Через corsproxy.io
     try:
         p2 = "https://corsproxy.io" + "/?" + encoded
         r = requests.get(p2, timeout=20)
@@ -80,11 +77,16 @@ def fetch_via_proxies(target_url, is_pdf=False):
     except Exception:
         pass
 
-    # 4. Через codetabs.com
-    p3 = "https://codetabs.com" + "/v1/proxy?quest=" + encoded
-    r = requests.get(p3, timeout=25)
-    r.raise_for_status()
-    return r.content
+    try:
+        p3 = "https://codetabs.com" + "/v1/proxy?quest=" + encoded
+        r = requests.get(p3, timeout=20)
+        if r.status_code == 200:
+            if not is_pdf or r.content.startswith(b"%PDF"):
+                return r.content
+    except Exception:
+        pass
+
+    raise RuntimeError("Сайт uugk.ru временно не отдал PDF-файл для зарубежного сервера.")
 
 def download_pdf(url):
     return fetch_via_proxies(url, is_pdf=True)
@@ -124,7 +126,6 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 
     for page in doc:
         words = page.get_text("words")
-        # Ищем группу (учитываем и ИС120Д, и ИС-120Д)
         group_boxes = [w for w in words if group_norm in normalize_str(w[4])]
         if not group_boxes:
             continue
@@ -133,7 +134,6 @@ def parse_day_for_group(pdf_bytes, target_day_name):
         gx1 = group_boxes[0][2]
         gy0 = group_boxes[0][1]
 
-        # Ищем соседнюю группу справа в той же шапке таблицы
         other_groups = [
             w for w in words
             if re.match(r'^[а-яa-z]{2,4}[-–]?\d{2,3}[а-яa-z]?$', w[4].lower())
@@ -144,19 +144,16 @@ def parse_day_for_group(pdf_bytes, target_day_name):
         col_left = gx0 - 45
         col_right = min([w[0] - 8 for w in other_groups]) if other_groups else page.rect.width - 15
 
-        # Собираем левую колонку (где написаны дни недели) и склеиваем слова по строкам,
-        # на случай если день недели написан с пробелами ("П я т н и ц а")
-        left_words = [w for w in words if w[0] < 140 and w[1] > gy0 + 15]
-        left_words.sort(key=lambda w: (round(w[1] / 8), w[0]))
-
         all_day_markers = []
-        for d_name in DAYS_RU.values():
-            d_norm = normalize_str(d_name)[:5]
-            for w in left_words:
-                if d_norm in normalize_str(w[4]):
+        for w in words:
+            if w[1] <= gy0 + 10:
+                continue
+            w_norm = normalize_str(w[4])
+            for d_name in DAYS_RU.values():
+                d_norm = normalize_str(d_name)[:5]
+                if d_norm in w_norm:
                     all_day_markers.append((w[1], d_norm))
 
-        # Убираем дубликаты маркеров дней, которые стоят рядом по Y
         all_day_markers.sort(key=lambda x: x[0])
         unique_markers = []
         for y_pos, d_norm in all_day_markers:
@@ -167,9 +164,9 @@ def parse_day_for_group(pdf_bytes, target_day_name):
         day_y_end = page.rect.height
         for idx, (y_pos, d_norm) in enumerate(unique_markers):
             if target_norm == d_norm:
-                day_y_start = y_pos - 15
+                day_y_start = y_pos + 12
                 if idx + 1 < len(unique_markers):
-                    day_y_end = unique_markers[idx + 1][0] - 15
+                    day_y_end = unique_markers[idx + 1][0] - 10
                 break
 
         if day_y_start is None:
@@ -214,7 +211,7 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 def ensure_cyrillic_font():
     font_file = "DejaVuSans.ttf"
     if not os.path.exists(font_file):
-        font_url = "https://github.com"
+        font_url = "https://github.com" + "/raw/master/ttf/DejaVuSans.ttf"
         try:
             r = requests.get(font_url, timeout=15)
             if r.status_code == 200 and len(r.content) > 50000:
@@ -235,7 +232,6 @@ def get_font(size, bold=False):
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
-
 
 def draw_schedule_card(day_title, date_str, parsed_data):
     width = 900
