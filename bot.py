@@ -5,12 +5,15 @@ import os
 import re
 import textwrap
 import urllib.parse
+import urllib3
 import requests
 import pymupdf as fitz
 from PIL import Image, ImageDraw, ImageFont
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
 GROUP_NAME = "ИС120Д"
@@ -28,6 +31,7 @@ DAYS_RU = {
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
     "Accept-Language": "ru-RU,ru;q=0.9",
     "Referer": "https://uugk.ru",
 }
@@ -45,17 +49,35 @@ keyboard = ReplyKeyboardMarkup(
 
 def download_pdf(url):
     try:
-        r = requests.get(url, headers=HEADERS, timeout=10)
+        r = requests.get(url, headers=HEADERS, timeout=15, verify=False)
         if r.status_code == 200 and r.content.startswith(b"%PDF"):
             return r.content
     except Exception:
         pass
-    proxy_url = f"https://allorigins.win{urllib.parse.quote(url, safe='')}"
-    r = requests.get(proxy_url, timeout=25)
+    try:
+        r = requests.get(f"https://corsproxy.io?{urllib.parse.quote(url, safe='')}", timeout=20)
+        if r.status_code == 200 and r.content.startswith(b"%PDF"):
+            return r.content
+    except Exception:
+        pass
+    r = requests.get(f"https://allorigins.win{urllib.parse.quote(url, safe='')}", timeout=25)
     r.raise_for_status()
     return r.content
 
 def find_kreativ_pdf():
+    for page_url in ["https://uugk.ru", "https://uugk.ru"]:
+        try:
+            r = requests.get(page_url, headers=HEADERS, timeout=15, verify=False)
+            if r.status_code == 200:
+                text = r.text.replace("\\/", "/")
+                pdfs = re.findall(r'https?://[^\s"\'<>()\]]+\.pdf', text, re.IGNORECASE)
+                for link in pdfs:
+                    decoded = urllib.parse.unquote(link)
+                    if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
+                        return decoded.split("/")[-1], link
+        except Exception:
+            pass
+
     try:
         proxy_resp = requests.get("https://r.jina.ai/https://uugk.ru", timeout=20)
         if proxy_resp.status_code == 200:
