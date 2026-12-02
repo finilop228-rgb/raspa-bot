@@ -4,4 +4,4 @@ requests
 pypdf
 PyMuPDF
 Pillow
-# v4 бля работай
+# v5
