@@ -1,22 +1,23 @@
 import asyncio
 import os
+import re
 import urllib.parse
 import requests
 import pymupdf as fitz
-from bs4 import BeautifulSoup
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile
 
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
-URL = "https://uugk.ru"
+PAGE_URL = "https://uugk.ru"
+WP_API_URL = "https://uugk.ru"
 GROUP_NAME = "ИС120Д"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Referer": "https://uugk.ru/",
+    "Accept": "application/json,text/html,*/*;q=0.8",
+    "Accept-Language": "ru-RU,ru;q=0.9",
+    "Referer": "https://uugk.ru",
 }
 
 bot = Bot(token=TOKEN)
@@ -31,33 +32,39 @@ keyboard = ReplyKeyboardMarkup(
 )
 
 def find_kreativ_pdf():
-    resp = requests.get(URL, headers=HEADERS, timeout=20)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Сайт ЮУГК вернул код {resp.status_code} (возможно, блокирует IP сервера)")
-        
-    soup = BeautifulSoup(resp.text, "html.parser")
-    all_pdfs = []
+    # Способ 1: пробуем забрать напрямую через WordPress API (отдаёт самые свежие файлы первыми)
+    try:
+        api_resp = requests.get(WP_API_URL, headers=HEADERS, timeout=15)
+        if api_resp.status_code == 200:
+            items = api_resp.json()
+            for item in items:
+                source_url = item.get("source_url", "")
+                title = item.get("title", {}).get("rendered", "") or source_url.split("/")[-1]
+                if source_url.lower().endswith(".pdf") and ("kreativ" in source_url.lower() or "креатив" in title.lower()):
+                    return title, source_url, ""
+    except Exception:
+        pass
+
+    # Способ 2: парсим саму страницу расписания
+    resp = requests.get(PAGE_URL, headers=HEADERS, timeout=20)
+    html = resp.text.replace("\\/", "/")
+    raw_links = re.findall(r'(?:https?://[^\s"\'<>]+|/[a-zA-Z0-9_./%-]+)\.pdf', html, re.IGNORECASE)
     
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
-        if ".pdf" in href.lower():
-            if href.startswith("/"):
-                href = "https://uugk.ru" + href
-            elif not href.startswith("http"):
-                href = "https://uugk.ru/" + href
-                
-            link_text = a.get_text(" ", strip=True)
-            decoded_href = urllib.parse.unquote(href)
-            parent_text = a.parent.get_text(" ", strip=True) if a.parent else ""
-            search_area = f"{link_text} {decoded_href} {parent_text}".lower()
+    seen = set()
+    all_pdfs = []
+    for link in raw_links:
+        if link.startswith("/"):
+            link = "https://uugk.ru" + link
+        if link in seen:
+            continue
+        seen.add(link)
+        decoded = urllib.parse.unquote(link)
+        filename = decoded.split("/")[-1]
+        all_pdfs.append((filename, link))
+        if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
+            return filename, link, ""
             
-            title = link_text if link_text else decoded_href.split("/")[-1]
-            all_pdfs.append((title, href))
-            
-            if "креатив" in search_area or "kreativ" in search_area:
-                return title, href
-                
-    return None, all_pdfs
+    return None, all_pdfs, f"HTTP {resp.status_code}: {html[:250]}"
 
 def render_group_images(pdf_bytes):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -81,18 +88,18 @@ async def start_handler(message: types.Message):
 async def send_pdf(message: types.Message):
     await message.answer("Ищу свежий файл на сайте ЮУГК...")
     try:
-        title, result = find_kreativ_pdf()
+        title, data, debug_info = find_kreativ_pdf()
         if title:
-            resp = requests.get(result, headers=HEADERS, timeout=20)
+            resp = requests.get(data, headers=HEADERS, timeout=20)
             resp.raise_for_status()
             doc = BufferedInputFile(resp.content, filename="Raspisanie_Kreativ.pdf")
             await message.answer_document(doc, caption=f"📌 {title}")
         else:
-            if not result:
-                await message.answer("На странице расписания не найдено ссылок на PDF (возможно, сайт отдал заглушку для зарубежного IP).")
+            if not data:
+                await message.answer(f"PDF не найдены. Ответ сервера:\n`{debug_info}`")
             else:
-                links_list = "\n".join([f"• {t}: {u}" for t, u in result[:10]])
-                await message.answer(f"Файл «Креатив» не определился, но вот все PDF со страницы:\n\n{links_list}")
+                links_list = "\n".join([f"• {t}: {u}" for t, u in data[:10]])
+                await message.answer(f"Найдены файлы:\n\n{links_list}")
     except Exception as e:
         await message.answer(f"Ошибка при загрузке: {e}")
 
@@ -100,12 +107,12 @@ async def send_pdf(message: types.Message):
 async def send_schedule_photo(message: types.Message):
     await message.answer("Готовлю картинку с расписанием для ИС120Д...")
     try:
-        title, result = find_kreativ_pdf()
+        title, data, _ = find_kreativ_pdf()
         if not title:
-            await message.answer("Файл для ОК «Креатив» не найден. Нажми «📄 Скачать PDF ОК Креатив» для проверки доступа к сайту.")
+            await message.answer("Файл для ОК «Креатив» не найден. Нажми «📄 Скачать PDF ОК Креатив» для проверки.")
             return
             
-        resp = requests.get(result, headers=HEADERS, timeout=20)
+        resp = requests.get(data, headers=HEADERS, timeout=20)
         resp.raise_for_status()
         
         images = render_group_images(resp.content)
