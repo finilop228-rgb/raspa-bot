@@ -43,21 +43,23 @@ keyboard = ReplyKeyboardMarkup(
     resize_keyboard=True
 )
 
-def check_pdf_url(url):
+def download_pdf(url):
     try:
-        r = requests.head(url, headers=HEADERS, timeout=5, allow_redirects=True)
-        if r.status_code == 200 and "pdf" in r.headers.get("Content-Type", "").lower():
-            return True
+        r = requests.get(url, headers=HEADERS, timeout=10)
+        if r.status_code == 200 and r.content.startswith(b"%PDF"):
+            return r.content
     except Exception:
         pass
-    return False
+    proxy_url = f"https://allorigins.win{urllib.parse.quote(url, safe='')}"
+    r = requests.get(proxy_url, timeout=25)
+    r.raise_for_status()
+    return r.content
 
 def find_kreativ_pdf():
     try:
-        api = requests.get("https://uugk.ru", headers=HEADERS, timeout=12)
-        if api.status_code == 200 and api.json():
-            content = api.json()[0].get("content", {}).get("rendered", "").replace("\\/", "/")
-            pdfs = re.findall(r'https?://[^\s"\'<>]+\.pdf', content, re.IGNORECASE)
+        proxy_resp = requests.get("https://r.jina.ai/https://uugk.ru", timeout=20)
+        if proxy_resp.status_code == 200:
+            pdfs = re.findall(r'https?://[^\s"\'<>()\]]+\.pdf', proxy_resp.text, re.IGNORECASE)
             for link in pdfs:
                 decoded = urllib.parse.unquote(link)
                 if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
@@ -72,20 +74,13 @@ def find_kreativ_pdf():
         sat = mon + datetime.timedelta(days=5)
         d1, d2 = mon.strftime("%d.%m.%Y"), sat.strftime("%d.%m.%Y")
         base = f"https://uugk.ru{d1}-po-{d2}-ok-kreativ"
-        for url in [f"{base}.pdf"] + [f"{base}-{i}.pdf" for i in range(1, 15)]:
-            if check_pdf_url(url):
-                return f"{d1} — {d2}", url
-
-    try:
-        proxy_resp = requests.get("https://r.jina.ai/https://uugk.ru", timeout=20)
-        if proxy_resp.status_code == 200:
-            pdfs = re.findall(r'https?://[^\s"\'<>()\]]+\.pdf', proxy_resp.text, re.IGNORECASE)
-            for link in pdfs:
-                decoded = urllib.parse.unquote(link)
-                if "креатив" in decoded.lower() or "kreativ" in decoded.lower():
-                    return decoded.split("/")[-1], link
-    except Exception:
-        pass
+        for url in [f"{base}-4.pdf", f"{base}.pdf"] + [f"{base}-{i}.pdf" for i in range(1, 10)]:
+            try:
+                content = download_pdf(url)
+                if content and content.startswith(b"%PDF"):
+                    return f"{d1} — {d2}", url
+            except Exception:
+                continue
 
     return None, None
 def parse_day_for_group(pdf_bytes, target_day_name):
@@ -286,10 +281,8 @@ async def handle_day_request(message: types.Message, offset_days: int):
             await wait_msg.edit_text("❌ Не удалось найти файл расписания ОК «Креатив» на сайте ЮУГК.")
             return
 
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-
-        parsed = parse_day_for_group(resp.content, day_name)
+        pdf_bytes = download_pdf(url)
+        parsed = parse_day_for_group(pdf_bytes, day_name)
         img_bytes = draw_terminal_card(day_name, date_str, parsed)
 
         photo = BufferedInputFile(img_bytes, filename=f"raspa_{date_str}.png")
@@ -326,9 +319,8 @@ async def pdf_handler(message: types.Message):
         if not url:
             await message.answer("❌ Файл не найден на сайте.")
             return
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-        doc = BufferedInputFile(resp.content, filename="Raspisanie_Kreativ.pdf")
+        pdf_bytes = download_pdf(url)
+        doc = BufferedInputFile(pdf_bytes, filename="Raspisanie_Kreativ.pdf")
         await message.answer_document(doc, caption=f"📌 {title}")
     except Exception as e:
         await message.answer(f"⚠️ Ошибка: {e}")
