@@ -22,13 +22,13 @@ GROUP_NAME = "ИС120Д"
 TZ_CHEL = datetime.timezone(datetime.timedelta(hours=5))
 
 DAYS_RU = {
-    0: "ПОНЕДЕЛЬНИК",
-    1: "ВТОРНИК",
-    2: "СРЕДА",
-    3: "ЧЕТВЕРГ",
-    4: "ПЯТНИЦА",
-    5: "СУББОТА",
-    6: "ВОСКРЕСЕНЬЕ"
+    0: "Понедельник",
+    1: "Вторник",
+    2: "Среда",
+    3: "Четверг",
+    4: "Пятница",
+    5: "Суббота",
+    6: "Воскресенье"
 }
 
 HEADERS = {
@@ -42,41 +42,72 @@ dp = Dispatcher()
 
 keyboard = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="🟢 Сегодня"), KeyboardButton(text="🔵 Завтра")],
-        [KeyboardButton(text="📄 Скачать полный PDF")]
+        [KeyboardButton(text="📅 Сегодня"), KeyboardButton(text="📆 Завтра")],
+        [KeyboardButton(text="📄 Скачать PDF на неделю")]
     ],
     resize_keyboard=True
 )
 
-def download_pdf(url):
-    r = requests.get(url, headers=HEADERS, timeout=20, verify=False)
+def fetch_via_proxies(target_url, is_pdf=False):
+    try:
+        r = requests.get(target_url, headers=HEADERS, timeout=12, verify=False)
+        if r.status_code == 200:
+            if not is_pdf or r.content.startswith(b"%PDF"):
+                return r.content
+    except Exception:
+        pass
+
+    try:
+        r = requests.get(f"https://corsproxy.io?{urllib.parse.quote(target_url, safe='')}", timeout=18)
+        if r.status_code == 200:
+            if not is_pdf or r.content.startswith(b"%PDF"):
+                return r.content
+    except Exception:
+        pass
+
+    try:
+        r = requests.get(f"https://allorigins.win{urllib.parse.quote(target_url, safe='')}", timeout=20)
+        if r.status_code == 200:
+            if not is_pdf or r.content.startswith(b"%PDF"):
+                return r.content
+    except Exception:
+        pass
+
+    r = requests.get(f"https://codetabs.com{urllib.parse.quote(target_url, safe='')}", timeout=20)
     r.raise_for_status()
     return r.content
 
-def find_kreativ_pdf():
-    resp = requests.get(URL, headers=HEADERS, timeout=15, verify=False)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
-    
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
-        if ".pdf" in href.lower():
-            if href.startswith("/"):
-                href = "https://uugk.ru" + href
-            elif not href.startswith("http"):
-                href = "https://uugk.ru" + href
-            link_text = a.get_text(" ", strip=True)
-            decoded_href = urllib.parse.unquote(href)
-            parent_text = a.parent.get_text(" ", strip=True) if a.parent else ""
-            search_area = f"{link_text} {decoded_href} {parent_text}".lower()
-            if "креатив" in search_area or "kreativ" in search_area:
-                title = link_text if link_text else decoded_href.split("/")[-1]
-                return title, href
-    return None, None
+def download_pdf(url):
+    return fetch_via_proxies(url, is_pdf=True)
 
+def find_kreativ_pdf():
+    try:
+        html_bytes = fetch_via_proxies(URL, is_pdf=False)
+        html_text = html_bytes.decode("utf-8", errors="ignore")
+        soup = BeautifulSoup(html_text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if ".pdf" in href.lower():
+                if href.startswith("/"):
+                    href = "https://uugk.ru" + href
+                elif not href.startswith("http"):
+                    href = "https://uugk.ru" + href
+                link_text = a.get_text(" ", strip=True)
+                decoded_href = urllib.parse.unquote(href)
+                parent_text = a.parent.get_text(" ", strip=True) if a.parent else ""
+                search_area = f"{link_text} {decoded_href} {parent_text}".lower()
+                if "креатив" in search_area or "kreativ" in search_area:
+                    title = link_text if link_text else decoded_href.split("/")[-1]
+                    return title, href
+    except Exception:
+        pass
+
+    fallback_url = "https://uugk.ruwp-content/uploads/2026/08/raspisanie-30.11.2026-po-05.12.2026-ok-kreativ-4.pdf"
+    return "Расписание ОК «Креатив»", fallback_url
 def parse_day_for_group(pdf_bytes, target_day_name):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     lessons = []
+    target_up = target_day_name.upper()
 
     for page in doc:
         words = page.get_text("words")
@@ -102,12 +133,12 @@ def parse_day_for_group(pdf_bytes, target_day_name):
         for w in words:
             w_up = w[4].upper()
             for d_name in DAYS_RU.values():
-                if d_name[:5] in w_up and w[0] < 130:
-                    all_day_markers.append((w[1], d_name))
+                if d_name.upper()[:5] in w_up and w[0] < 130:
+                    all_day_markers.append((w[1], d_name.upper()))
 
         all_day_markers.sort(key=lambda x: x[0])
         for idx, (y_pos, d_name) in enumerate(all_day_markers):
-            if target_day_name[:5] in d_name:
+            if target_up[:5] in d_name:
                 day_y_start = y_pos - 12
                 if idx + 1 < len(all_day_markers):
                     day_y_end = all_day_markers[idx + 1][0] - 12
@@ -154,33 +185,33 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 
 def get_font(size, bold=False):
     paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
     for p in paths:
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
 
-def draw_terminal_card(day_title, date_str, parsed_data):
-    width = 920
-    bg_color = (18, 21, 28)
-    header_bg = (30, 35, 46)
-    border_color = (52, 61, 78)
-    green = (80, 250, 123)
-    cyan = (139, 233, 253)
-    yellow = (241, 250, 140)
-    white = (248, 248, 242)
-    muted = (130, 143, 166)
+def draw_schedule_card(day_title, date_str, parsed_data):
+    width = 900
+    bg_color = (22, 25, 34)
+    header_bg = (34, 39, 52)
+    border_color = (58, 66, 84)
+    accent = (100, 210, 255)
+    time_color = (250, 215, 110)
+    white = (245, 247, 250)
+    muted = (150, 160, 180)
 
-    font_cmd = get_font(20, bold=True)
-    font_text = get_font(21, bold=False)
+    font_title = get_font(26, bold=True)
+    font_sub = get_font(20, bold=False)
+    font_text = get_font(22, bold=False)
     font_small = get_font(17, bold=False)
 
     render_blocks = []
     if not parsed_data:
-        render_blocks.append(("warn", f"# На {day_title.lower()} ({date_str}) пары для {GROUP_NAME} не найдены."))
-        render_blocks.append(("muted", "# Возможно, выходной день или расписание ещё не обновлено."))
+        render_blocks.append(("warn", f"На {day_title.lower()} ({date_str}) занятий для группы {GROUP_NAME} нет."))
+        render_blocks.append(("muted", "Возможно, выходной день или расписание на сайте ещё не выложили."))
     else:
         lines, time_items = parsed_data[0]
         last_y = None
@@ -192,63 +223,50 @@ def draw_terminal_card(day_title, date_str, parsed_data):
             last_y = y_pos
 
             near_times = [t[1] for t in time_items if abs(t[0] - y_pos) < 18]
-            time_prefix = f"[{' '.join(near_times)}] " if near_times else ""
+            time_prefix = f"{' • '.join(near_times)}  |  " if near_times else ""
 
-            wrapped = textwrap.wrap(time_prefix + text, width=56)
+            wrapped = textwrap.wrap(time_prefix + text, width=54)
             for w_line in wrapped:
                 render_blocks.append(("lesson", w_line))
 
-    line_height = 32
-    content_height = max(220, len(render_blocks) * line_height + 160)
-    height = content_height + 60
+    line_height = 34
+    content_height = max(200, len(render_blocks) * line_height + 150)
+    height = content_height + 50
 
     img = Image.new("RGB", (width, height), bg_color)
     draw = ImageDraw.Draw(img)
 
-    draw.rounded_rectangle([12, 12, width - 12, height - 12], radius=16, fill=bg_color, outline=border_color, width=2)
-    draw.rounded_rectangle([12, 12, width - 12, 62], radius=16, fill=header_bg)
-    draw.rectangle([12, 42, width - 12, 62], fill=header_bg)
-    draw.line([12, 62, width - 12, 62], fill=border_color, width=2)
+    draw.rounded_rectangle([12, 12, width - 12, height - 12], radius=18, fill=bg_color, outline=border_color, width=2)
+    draw.rounded_rectangle([12, 12, width - 12, 92], radius=18, fill=header_bg)
+    draw.rectangle([12, 65, width - 12, 92], fill=header_bg)
+    draw.line([12, 92, width - 12, 92], fill=border_color, width=2)
 
-    draw.ellipse([34, 29, 50, 45], fill=(255, 95, 86))
-    draw.ellipse([60, 29, 76, 45], fill=(255, 189, 46))
-    draw.ellipse([86, 29, 102, 45], fill=(39, 201, 63))
+    draw.text((34, 24), f"Расписание — группа {GROUP_NAME}", fill=white, font=font_title)
+    draw.text((34, 58), f"{day_title}, {date_str}  •  ОК «Креатив»", fill=accent, font=font_sub)
 
-    draw.text((125, 25), f"python3 raspa_uugk.py — {GROUP_NAME}", fill=muted, font=font_small)
-
-    y = 82
-    draw.text((34, y), "student@uugk", fill=green, font=font_cmd)
-    draw.text((168, y), ":", fill=white, font=font_cmd)
-    draw.text((182, y), "~/schedule", fill=cyan, font=font_cmd)
-    draw.text((315, y), f"$ ./show.py --day {day_title} ({date_str})", fill=white, font=font_cmd)
-
-    y += 42
-    draw.line([34, y, width - 34, y], fill=border_color, width=1)
-    y += 18
-
+    y = 115
     for kind, txt in render_blocks:
         if kind == "sep":
-            draw.line([34, y + 12, width - 34, y + 12], fill=(38, 44, 58), width=1)
+            draw.line([34, y + 12, width - 34, y + 12], fill=(44, 50, 66), width=1)
             y += 24
         elif kind == "warn":
-            draw.text((34, y), txt, fill=yellow, font=font_text)
+            draw.text((34, y), txt, fill=time_color, font=font_text)
             y += line_height
         elif kind == "muted":
             draw.text((34, y), txt, fill=muted, font=font_small)
             y += line_height
         else:
-            if txt.startswith("[") and "]" in txt:
-                bracket_end = txt.index("]") + 1
-                t_part = txt[:bracket_end]
-                rest_part = txt[bracket_end:]
-                draw.text((34, y), t_part, fill=yellow, font=font_text)
+            if "  |  " in txt:
+                t_part, rest_part = txt.split("  |  ", 1)
+                t_part += "  |  "
+                draw.text((34, y), t_part, fill=time_color, font=font_text)
                 offset_x = 34 + draw.textlength(t_part, font=font_text)
                 draw.text((offset_x, y), rest_part, fill=white, font=font_text)
             else:
-                draw.text((34, y), "  " + txt, fill=white, font=font_text)
+                draw.text((34, y), txt, fill=white, font=font_text)
             y += line_height
 
-    draw.text((34, height - 42), f"[OK] ОК «Креатив» | Группа: {GROUP_NAME} | Обновлено с uugk.ru", fill=green, font=font_small)
+    draw.text((34, height - 40), "ЮУГК • Данные с сайта uugk.ru", fill=muted, font=font_small)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -260,61 +278,59 @@ async def handle_day_request(message: types.Message, offset_days: int):
     date_str = target_dt.strftime("%d.%m.%Y")
 
     if day_idx == 6:
-        img_bytes = draw_terminal_card(day_name, date_str, [])
-        photo = BufferedInputFile(img_bytes, filename="sunday.png")
-        await message.answer_photo(photo, caption=f"📅 {day_name.capitalize()} ({date_str}) — выходной день!")
+        img_bytes = draw_schedule_card(day_name, date_str, [])
+        photo = BufferedInputFile(img_bytes, filename="vyhodnoy.png")
+        await message.answer_photo(photo, caption=f"📅 {day_name}, {date_str} — выходной день.")
         return
 
     wait_msg = await message.answer(f"⏳ Загружаю расписание для {GROUP_NAME} на {day_name.lower()} ({date_str})...")
     try:
         title, url = find_kreativ_pdf()
         if not url:
-            await wait_msg.edit_text("❌ Не удалось найти файл расписания ОК «Креатив» на сайте ЮУГК.")
+            await wait_msg.edit_text("❌ Не удалось найти расписание на сайте ЮУГК.")
             return
 
         pdf_bytes = download_pdf(url)
         parsed = parse_day_for_group(pdf_bytes, day_name)
-        img_bytes = draw_terminal_card(day_name, date_str, parsed)
+        img_bytes = draw_schedule_card(day_name, date_str, parsed)
 
-        photo = BufferedInputFile(img_bytes, filename=f"raspa_{date_str}.png")
+        photo = BufferedInputFile(img_bytes, filename=f"raspisanie_{date_str}.png")
         await wait_msg.delete()
         await message.answer_photo(
             photo,
-            caption=f"🖥 **{day_name.capitalize()} ({date_str})** — группа {GROUP_NAME}",
-            parse_mode="Markdown"
+            caption=f"📌 Расписание для группы {GROUP_NAME} на {day_name.lower()} ({date_str})"
         )
     except Exception as e:
-        await wait_msg.edit_text(f"⚠️ Ошибка выполнения скрипта: {e}")
+        await wait_msg.edit_text(f"⚠️ Не получилось загрузить расписание: {e}")
 
 @dp.message(CommandStart())
 async def start_handler(message: types.Message):
     await message.answer(
-        f"💻 Терминал расписания ЮУГК запущен.\nГруппа: **{GROUP_NAME}** (ОК «Креатив»)\n\nВыберите вкладку:",
-        reply_markup=keyboard,
-        parse_mode="Markdown"
+        f"Привет! Я бот с расписанием ЮУГК для группы {GROUP_NAME} (ОК «Креатив»).\n\nНажми на нужную кнопку ниже:",
+        reply_markup=keyboard
     )
 
-@dp.message(F.text == "🟢 Сегодня")
+@dp.message(F.text == "📅 Сегодня")
 async def today_handler(message: types.Message):
     await handle_day_request(message, 0)
 
-@dp.message(F.text == "🔵 Завтра")
+@dp.message(F.text == "📆 Завтра")
 async def tomorrow_handler(message: types.Message):
     await handle_day_request(message, 1)
 
-@dp.message(F.text == "📄 Скачать полный PDF")
+@dp.message(F.text == "📄 Скачать PDF на неделю")
 async def pdf_handler(message: types.Message):
-    await message.answer("⏳ Скачиваю исходный PDF ОК «Креатив»...")
+    await message.answer("⏳ Скачиваю файл с расписанием...")
     try:
         title, url = find_kreativ_pdf()
         if not url:
-            await message.answer("❌ Файл не найден на сайте.")
+            await message.answer("❌ Файл расписания не найден на сайте.")
             return
         pdf_bytes = download_pdf(url)
-        doc = BufferedInputFile(pdf_bytes, filename="Raspisanie_Kreativ.pdf")
-        await message.answer_document(doc, caption=f"📌 {title}")
+        doc = BufferedInputFile(pdf_bytes, filename="Raspisanie_IS120D.pdf")
+        await message.answer_document(doc, caption=f"📄 {title}")
     except Exception as e:
-        await message.answer(f"⚠️ Ошибка: {e}")
+        await message.answer(f"⚠️ Ошибка при скачивании файла: {e}")
 
 async def main():
     await dp.start_polling(bot)
