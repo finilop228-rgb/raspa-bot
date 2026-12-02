@@ -113,44 +113,63 @@ def find_kreativ_pdf():
 
     fallback_url = "https://uugk.ru" + "/wp-content/uploads/2026/08/raspisanie-30.11.2026-po-05.12.2026-ok-kreativ-4.pdf"
     return "Расписание ОК «Креатив»", fallback_url
+def normalize_str(s):
+    return re.sub(r'[^а-яa-z0-9]', '', s.lower())
+
 def parse_day_for_group(pdf_bytes, target_day_name):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     lessons = []
-    target_up = target_day_name.upper()
+    target_norm = normalize_str(target_day_name)[:5]
+    group_norm = normalize_str(GROUP_NAME)
 
     for page in doc:
         words = page.get_text("words")
-        group_boxes = [w for w in words if GROUP_NAME.lower() in w[4].lower()]
+        # Ищем группу (учитываем и ИС120Д, и ИС-120Д)
+        group_boxes = [w for w in words if group_norm in normalize_str(w[4])]
         if not group_boxes:
             continue
 
         gx0 = group_boxes[0][0]
+        gx1 = group_boxes[0][2]
+        gy0 = group_boxes[0][1]
+
+        # Ищем соседнюю группу справа в той же шапке таблицы
         other_groups = [
             w for w in words
-            if re.match(r'^[А-ЯA-Z]{2,4}\d{2,3}[А-ЯA-Z]?$', w[4])
-            and GROUP_NAME.lower() not in w[4].lower()
-            and abs(w[1] - group_boxes[0][1]) < 25
-            and w[0] > gx0 + 20
+            if re.match(r'^[а-яa-z]{2,4}[-–]?\d{2,3}[а-яa-z]?$', w[4].lower())
+            and group_norm not in normalize_str(w[4])
+            and abs(w[1] - gy0) < 35
+            and w[0] > gx1 + 10
         ]
-        col_left = gx0 - 35
-        col_right = min([w[0] - 10 for w in other_groups]) if other_groups else page.rect.width - 15
+        col_left = gx0 - 45
+        col_right = min([w[0] - 8 for w in other_groups]) if other_groups else page.rect.width - 15
+
+        # Собираем левую колонку (где написаны дни недели) и склеиваем слова по строкам,
+        # на случай если день недели написан с пробелами ("П я т н и ц а")
+        left_words = [w for w in words if w[0] < 140 and w[1] > gy0 + 15]
+        left_words.sort(key=lambda w: (round(w[1] / 8), w[0]))
+
+        all_day_markers = []
+        for d_name in DAYS_RU.values():
+            d_norm = normalize_str(d_name)[:5]
+            for w in left_words:
+                if d_norm in normalize_str(w[4]):
+                    all_day_markers.append((w[1], d_norm))
+
+        # Убираем дубликаты маркеров дней, которые стоят рядом по Y
+        all_day_markers.sort(key=lambda x: x[0])
+        unique_markers = []
+        for y_pos, d_norm in all_day_markers:
+            if not unique_markers or abs(y_pos - unique_markers[-1][0]) > 25:
+                unique_markers.append((y_pos, d_norm))
 
         day_y_start = None
         day_y_end = page.rect.height
-
-        all_day_markers = []
-        for w in words:
-            w_up = w[4].upper()
-            for d_name in DAYS_RU.values():
-                if d_name.upper()[:5] in w_up and w[0] < 130:
-                    all_day_markers.append((w[1], d_name.upper()))
-
-        all_day_markers.sort(key=lambda x: x[0])
-        for idx, (y_pos, d_name) in enumerate(all_day_markers):
-            if target_up[:5] in d_name:
-                day_y_start = y_pos - 12
-                if idx + 1 < len(all_day_markers):
-                    day_y_end = all_day_markers[idx + 1][0] - 12
+        for idx, (y_pos, d_norm) in enumerate(unique_markers):
+            if target_norm == d_norm:
+                day_y_start = y_pos - 15
+                if idx + 1 < len(unique_markers):
+                    day_y_end = unique_markers[idx + 1][0] - 15
                 break
 
         if day_y_start is None:
@@ -192,15 +211,31 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 
     return lessons
 
+def ensure_cyrillic_font():
+    font_file = "DejaVuSans.ttf"
+    if not os.path.exists(font_file):
+        font_url = "https://github.com"
+        try:
+            r = requests.get(font_url, timeout=15)
+            if r.status_code == 200 and len(r.content) > 50000:
+                with open(font_file, "wb") as f:
+                    f.write(r.content)
+        except Exception:
+            pass
+    return font_file
+
 def get_font(size, bold=False):
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ]
-    for p in paths:
+    local_font = ensure_cyrillic_font()
+    if os.path.exists(local_font):
+        return ImageFont.truetype(local_font, size)
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]:
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
+
 
 def draw_schedule_card(day_title, date_str, parsed_data):
     width = 900
