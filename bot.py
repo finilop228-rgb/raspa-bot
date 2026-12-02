@@ -8,7 +8,7 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
 
-TOKEN = os.getenv("9207007877:AAEcVeu3Q5kKWvGXUXCi2fBM4Y7Mkn6fnCg")
+TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
 URL = "https://uugk.ru"
 GROUP_NAME = "ИС120Д"
 
