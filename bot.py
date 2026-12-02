@@ -49,31 +49,40 @@ keyboard = ReplyKeyboardMarkup(
 )
 
 def fetch_via_proxies(target_url, is_pdf=False):
+    # 1. Прямой запрос
     try:
-        r = requests.get(target_url, headers=HEADERS, timeout=12, verify=False)
+        r = requests.get(target_url, headers=HEADERS, timeout=15, verify=False)
         if r.status_code == 200:
             if not is_pdf or r.content.startswith(b"%PDF"):
                 return r.content
     except Exception:
         pass
 
+    encoded = urllib.parse.quote(target_url, safe="")
+
+    # 2. Через allorigins.win
     try:
-        r = requests.get(f"https://corsproxy.io?{urllib.parse.quote(target_url, safe='')}", timeout=18)
+        p1 = "https://allorigins.win" + "/raw?url=" + encoded
+        r = requests.get(p1, timeout=20)
         if r.status_code == 200:
             if not is_pdf or r.content.startswith(b"%PDF"):
                 return r.content
     except Exception:
         pass
 
+    # 3. Через corsproxy.io
     try:
-        r = requests.get(f"https://allorigins.win{urllib.parse.quote(target_url, safe='')}", timeout=20)
+        p2 = "https://corsproxy.io" + "/?" + encoded
+        r = requests.get(p2, timeout=20)
         if r.status_code == 200:
             if not is_pdf or r.content.startswith(b"%PDF"):
                 return r.content
     except Exception:
         pass
 
-    r = requests.get(f"https://codetabs.com{urllib.parse.quote(target_url, safe='')}", timeout=20)
+    # 4. Через codetabs.com
+    p3 = "https://codetabs.com" + "/v1/proxy?quest=" + encoded
+    r = requests.get(p3, timeout=25)
     r.raise_for_status()
     return r.content
 
@@ -102,7 +111,7 @@ def find_kreativ_pdf():
     except Exception:
         pass
 
-    fallback_url = "https://uugk.ruwp-content/uploads/2026/08/raspisanie-30.11.2026-po-05.12.2026-ok-kreativ-4.pdf"
+    fallback_url = "https://uugk.ru" + "/wp-content/uploads/2026/08/raspisanie-30.11.2026-po-05.12.2026-ok-kreativ-4.pdf"
     return "Расписание ОК «Креатив»", fallback_url
 def parse_day_for_group(pdf_bytes, target_day_name):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
