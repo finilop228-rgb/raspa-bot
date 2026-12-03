@@ -209,12 +209,15 @@ def parse_day_for_group(pdf_bytes, target_day_name):
     return lessons
 
 def ensure_cyrillic_font():
-    font_file = "DejaVuSans.ttf"
+    font_file = "Roboto-Regular.ttf"
+    if os.path.exists(font_file) and os.path.getsize(font_file) < 50000:
+        os.remove(font_file)
+
     if not os.path.exists(font_file):
-        font_url = "https://github.com"
+        font_url = "https://jsdelivr.net"
         try:
             r = requests.get(font_url, timeout=15)
-            if r.status_code == 200 and len(r.content) > 50000:
+            if r.status_code == 200 and len(r.content) > 50000 and not r.content.lstrip().startswith(b"<"):
                 with open(font_file, "wb") as f:
                     f.write(r.content)
         except Exception:
@@ -224,13 +227,19 @@ def ensure_cyrillic_font():
 def get_font(size, bold=False):
     local_font = ensure_cyrillic_font()
     if os.path.exists(local_font):
-        return ImageFont.truetype(local_font, size)
+        try:
+            return ImageFont.truetype(local_font, size)
+        except Exception:
+            pass
     for p in [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]:
         if os.path.exists(p):
-            return ImageFont.truetype(p, size)
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
     return ImageFont.load_default()
 
 def draw_schedule_card(day_title, date_str, parsed_data):
