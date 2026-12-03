@@ -211,7 +211,7 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 def ensure_cyrillic_font():
     font_file = "DejaVuSans.ttf"
     if not os.path.exists(font_file):
-        font_url = "https://github.com" + "/raw/master/ttf/DejaVuSans.ttf"
+        font_url = "https://github.com"
         try:
             r = requests.get(font_url, timeout=15)
             if r.status_code == 200 and len(r.content) > 50000:
