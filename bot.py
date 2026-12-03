@@ -208,38 +208,34 @@ def parse_day_for_group(pdf_bytes, target_day_name):
 
     return lessons
 
-def ensure_cyrillic_font():
-    font_file = "Roboto-Regular.ttf"
-    if os.path.exists(font_file) and os.path.getsize(font_file) < 50000:
-        os.remove(font_file)
-
-    if not os.path.exists(font_file):
-        font_url = "https://jsdelivr.net"
-        try:
-            r = requests.get(font_url, timeout=15)
-            if r.status_code == 200 and len(r.content) > 50000 and not r.content.lstrip().startswith(b"<"):
-                with open(font_file, "wb") as f:
-                    f.write(r.content)
-        except Exception:
-            pass
-    return font_file
-
 def get_font(size, bold=False):
-    local_font = ensure_cyrillic_font()
-    if os.path.exists(local_font):
+    # 1. Берем встроенный шрифт с кириллицей прямо из PyMuPDF (fitz)
+    font_file = "embedded_cyrillic.ttf"
+    if not os.path.exists(font_file):
         try:
-            return ImageFont.truetype(local_font, size)
+            font_obj = fitz.Font("figbo" if bold else "figo")
+            with open(font_file, "wb") as f:
+                f.write(font_obj.buffer)
         except Exception:
             pass
-    for p in [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ]:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
+
+    if os.path.exists(font_file):
+        try:
+            return ImageFont.truetype(font_file, size)
+        except Exception:
+            pass
+
+    # 2. Резервный поиск по всем папкам системы Linux
+    for root_dir in ["/usr/share/fonts", "/usr/local/share/fonts"]:
+        if os.path.exists(root_dir):
+            for dirpath, _, filenames in os.walk(root_dir):
+                for fn in filenames:
+                    if fn.lower().endswith(".ttf"):
+                        try:
+                            return ImageFont.truetype(os.path.join(dirpath, fn), size)
+                        except Exception:
+                            continue
+
     return ImageFont.load_default()
 
 def draw_schedule_card(day_title, date_str, parsed_data):
