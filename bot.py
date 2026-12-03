@@ -291,31 +291,141 @@ def draw_schedule_card(day_title, date_str, parsed_data):
 
     y = 115
     for kind, txt in render_blocks:
-        if kind == "sep":
-            draw.line([34, y + 12, width - 34, y + 12], fill=(44, 50, 66), width=1)
-            y += 24
-        elif kind == "warn":
-            draw.text((34, y), txt, fill=time_color, font=font_text)
-            y += line_height
-        elif kind == "muted":
-            draw.text((34, y), txt, fill=muted, font=font_small)
-            y += line_height
-        else:
-            if "  |  " in txt:
-                t_part, rest_part = txt.split("  |  ", 1)
-                t_part += "  |  "
-                draw.text((34, y), t_part, fill=time_color, font=font_text)
-                offset_x = 34 + draw.textlength(t_part, font=font_text)
-                draw.text((offset_x, y), rest_part, fill=white, font=font_text)
-            else:
-                draw.text((34, y), txt, fill=white, font=font_text)
-            y += line_height
+def get_font(size, bold=False):
+    # Ищем любой загруженный в репозиторий .ttf файл
+    for fn in os.listdir("."):
+        if fn.lower().endswith(".ttf"):
+            try:
+                return ImageFont.truetype(fn, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
 
-    draw.text((34, height - 40), "ЮУГК • Данные с сайта uugk.ru", fill=muted, font=font_small)
+def draw_schedule_card(day_title, date_str, parsed_data):
+    width = 900
+    roman_nums = ["I", "II", "III", "IV", "V", "VI", "VII"]
+
+    # Собираем пары из распарсенных строк
+    lessons_list = []
+    if parsed_data:
+        lines, time_items = parsed_data[0]
+        blocks = []
+        curr_block = []
+        last_y = None
+        for y_pos, text in lines:
+            if GROUP_NAME.lower() in text.lower():
+                continue
+            if last_y is not None and (y_pos - last_y) > 22:
+                if curr_block:
+                    blocks.append(curr_block)
+                curr_block = []
+            last_y = y_pos
+            near_times = [t[1] for t in time_items if abs(t[0] - y_pos) < 18]
+            curr_block.append((near_times, text))
+        if curr_block:
+            blocks.append(curr_block)
+
+        for idx, blk in enumerate(blocks):
+            full_txt = " ".join([x[1] for x in blk])
+            times_found = []
+            for t_arr, _ in blk:
+                for t in t_arr:
+                    if ":" in t or "." in t:
+                        if t not in times_found:
+                            times_found.append(t)
+            time_str = " - ".join(times_found[:2]) if times_found else ""
+            # Пытаемся выделить номер кабинета в конце строки (например, 201 или 006)
+            cab_match = re.search(r'(?:каб\.?\s*)?(\d{3}[а-яА-Я]?)\s*$', full_txt)
+            cab_str = cab_match.group(1) if cab_match else ""
+            subj_str = full_txt[:cab_match.start()].strip() if cab_match else full_txt
+            lessons_list.append({
+                "num": roman_nums[idx] if idx < len(roman_nums) else str(idx + 1),
+                "subject": subj_str,
+                "time": time_str,
+                "cab": cab_str
+            })
+
+    # Расчет высоты картинки
+    row_height = 145
+    card_top = 240
+    card_height = max(220, len(lessons_list) * row_height + 40) if lessons_list else 220
+    height = card_top + card_height + 130
+
+    # Рисуем градиентный фон (темно-синий -> фиолетовый)
+    img = Image.new("RGB", (width, height), (28, 22, 54))
+    draw = ImageDraw.Draw(img)
+    for y in range(height):
+        ratio = y / height
+        r = int(24 + (54 - 24) * ratio)
+        g = int(26 + (28 - 26) * ratio)
+        b = int(58 + (82 - 58) * ratio)
+        draw.line([(0, y), (width, y)], fill=(r, g, b))
+
+    font_header = get_font(42)
+    font_sub = get_font(28)
+    font_roman = get_font(34)
+    font_subj = get_font(28)
+    font_time = get_font(22)
+    font_cab = get_font(24)
+
+    # Шапка
+    draw.text((50, 45), f"ЮУГК • {GROUP_NAME}", fill=(255, 255, 255), font=font_header)
+    draw.text((50, 105), "расписание колледжа", fill=(190, 185, 220), font=font_sub)
+    draw.text((50, 165), f"{day_title.lower()}, {date_str}", fill=(220, 215, 245), font=font_sub)
+
+    # Главная карточка со скруглением
+    draw.rounded_rectangle(
+        [40, card_top, width - 40, card_top + card_height],
+        radius=28,
+        fill=(36, 30, 68),
+        outline=(95, 85, 145),
+        width=2
+    )
+
+    if not lessons_list:
+        draw.text((80, card_top + 70), f"На {day_title.lower()} ({date_str}) пар нет.", fill=(245, 245, 255), font=font_subj)
+        draw.text((80, card_top + 115), "Выходной или расписание ещё не выложили.", fill=(170, 165, 200), font=font_time)
+    else:
+        for i, item in enumerate(lessons_list):
+            y_row = card_top + 25 + i * row_height
+            # Вертикальная цветная полоска слева
+            bar_color = (110, 220, 230) if i % 2 == 0 else (165, 120, 255)
+            draw.rounded_rectangle([65, y_row + 10, 71, y_row + row_height - 25], radius=3, fill=bar_color)
+
+            # Римская цифра пары
+            draw.text((95, y_row + 35), item["num"], fill=(255, 255, 255), font=font_roman)
+
+            # Название предмета (перенос по строкам)
+            wrapped_subj = textwrap.wrap(item["subject"], width=28)[:2]
+            for line_i, s_line in enumerate(wrapped_subj):
+                draw.text((165, y_row + 12 + line_i * 34), s_line, fill=(255, 255, 255), font=font_subj)
+
+            # Время пары
+            if item["time"]:
+                draw.text((165, y_row + 88), item["time"], fill=(185, 180, 215), font=font_time)
+
+            # Плашка с кабинетом справа
+            if item["cab"]:
+                cab_w, cab_h = 115, 46
+                cab_x = width - 40 - cab_w - 25
+                cab_y = y_row + 35
+                draw.rounded_rectangle([cab_x, cab_y, cab_x + cab_w, cab_y + cab_h], radius=22, fill=(225, 95, 95))
+                draw.text((cab_x + 28, cab_y + 8), item["cab"], fill=(255, 255, 255), font=font_cab)
+
+            # Разделительная линия между парами
+            if i < len(lessons_list) - 1:
+                draw.line([65, y_row + row_height - 8, width - 65, y_row + row_height - 8], fill=(65, 58, 105), width=2)
+
+    # Подвал
+    footer_y = height - 85
+    count_txt = f"{len(lessons_list)} пар(ы)" if lessons_list else "Нет занятий"
+    draw.text((50, footer_y), count_txt, fill=(245, 245, 255), font=font_sub)
+    draw.text((50, footer_y + 38), "uugk.ru", fill=(170, 165, 200), font=font_time)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
 async def handle_day_request(message: types.Message, offset_days: int):
     target_dt = datetime.datetime.now(TZ_CHEL) + datetime.timedelta(days=offset_days)
     day_idx = target_dt.weekday()
