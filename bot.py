@@ -209,7 +209,6 @@ def parse_day_for_group(pdf_bytes, target_day_name):
     return lessons
 
 def get_font(size, bold=False):
-    # Ищем любой загруженный в репозиторий .ttf файл
     for fn in os.listdir("."):
         if fn.lower().endswith(".ttf"):
             try:
@@ -218,126 +217,199 @@ def get_font(size, bold=False):
                 pass
     return ImageFont.load_default()
 
-def draw_schedule_card(day_title, date_str, parsed_data):
-    width = 900
-    roman_nums = ["I", "II", "III", "IV", "V", "VI", "VII"]
+def safe_text(text):
+    """Оставляет только символы, которые точно есть в шрифте, чтобы убрать квадратики"""
+    text = text.replace(":", " ").replace(".", " ").replace("•", "-").replace("—", "-").replace("–", "-")
+    return re.sub(r'[^а-яА-ЯёЁa-zA-Z0-9\s\-/()"]', '', text).strip()
 
-    # Собираем пары из распарсенных строк
+def draw_hud_box(draw, coords, fill, outline, cut=24, width=3):
+    """Рисует скошенное диалоговое окно HUD в стиле Cyberpunk 2077"""
+    x1, y1, x2, y2 = coords
+    pts = [
+        (x1 + cut, y1),
+        (x2, y1),
+        (x2, y2 - cut),
+        (x2 - cut, y2),
+        (x1, y2),
+        (x1, y1 + cut)
+    ]
+    draw.polygon(pts, fill=fill, outline=outline)
+    for i in range(len(pts)):
+        draw.line([pts[i], pts[(i + 1) % len(pts)]], fill=outline, width=width)
+
+def draw_schedule_card(day_title, date_str, parsed_data):
+    width = 960
+    # Палитра диалогового окна Cyberpunk 2077
+    bg_dark = (10, 9, 16)
+    hud_bg = (22, 12, 20)
+    dialog_row_bg = (34, 16, 28)
+    cp_red = (255, 38, 72)
+    cp_cyan = (0, 240, 255)
+    cp_yellow = (252, 238, 10)
+    cp_white = (245, 245, 250)
+
     lessons_list = []
     if parsed_data:
         lines, time_items = parsed_data[0]
-        blocks = []
-        curr_block = []
-        last_y = None
-        for y_pos, text in lines:
-            if GROUP_NAME.lower() in text.lower():
-                continue
-            if last_y is not None and (y_pos - last_y) > 22:
-                if curr_block:
-                    blocks.append(curr_block)
-                curr_block = []
-            last_y = y_pos
-            near_times = [t[1] for t in time_items if abs(t[0] - y_pos) < 18]
-            curr_block.append((near_times, text))
-        if curr_block:
-            blocks.append(curr_block)
 
-        for idx, blk in enumerate(blocks):
-            full_txt = " ".join([x[1] for x in blk])
-            times_found = []
-            for t_arr, _ in blk:
-                for t in t_arr:
-                    if ":" in t or "." in t:
-                        if t not in times_found:
-                            times_found.append(t)
-            time_str = " - ".join(times_found[:2]) if times_found else ""
-            # Пытаемся выделить номер кабинета в конце строки (например, 201 или 006)
-            cab_match = re.search(r'(?:каб\.?\s*)?(\d{3}[а-яА-Я]?)\s*$', full_txt)
-            cab_str = cab_match.group(1) if cab_match else ""
-            subj_str = full_txt[:cab_match.start()].strip() if cab_match else full_txt
-            lessons_list.append({
-                "num": roman_nums[idx] if idx < len(roman_nums) else str(idx + 1),
-                "subject": subj_str,
-                "time": time_str,
-                "cab": cab_str
-            })
+        # 1. Группируем time_items (номера пар 1..7 и время 08:30, 10:05) в слоты по Y-координате
+        time_items_sorted = sorted(time_items, key=lambda x: x[0])
+        slots = []
+        for ty, tval in time_items_sorted:
+            if re.match(r'^[1-7]$', tval.strip()):
+                slots.append({"y": ty, "num": tval.strip(), "times": [], "texts": []})
+            elif re.match(r'^\d{1,2}[:.]\d{2}', tval.strip()):
+                if slots and abs(ty - slots[-1]["y"]) < 55:
+                    slots[-1]["times"].append(tval.strip())
+                else:
+                    slots.append({"y": ty, "num": str(len(slots) + 1), "times": [tval.strip()], "texts": []})
 
-    # Расчет высоты картинки
-    row_height = 145
-    card_top = 240
-    card_height = max(220, len(lessons_list) * row_height + 40) if lessons_list else 220
-    height = card_top + card_height + 130
+        # 2. Если слоты времени найдены, распределяем строки предметов по ближайшему слоту времени
+        if slots:
+            for ly, ltext in lines:
+                if GROUP_NAME.lower() in ltext.lower():
+                    continue
+                # Находим ближайший по Y слот (с небольшим смещением вверх, так как номер пары обычно на уровне первой строки предмета)
+                best_slot = min(slots, key=lambda s: abs((ly - 10) - s["y"]))
+                best_slot["texts"].append(ltext.strip())
 
-    # Рисуем градиентный фон (темно-синий -> фиолетовый)
-    img = Image.new("RGB", (width, height), (28, 22, 54))
+            for idx, sl in enumerate(slots):
+                if not sl["texts"]:
+                    continue
+                full_txt = " ".join(sl["texts"])
+                # Убираем дублирующиеся номера/время, если они случайно попали внутрь текста ячейки
+                full_txt = re.sub(r'^[1-7]\s+\d{1,2}[:.]\d{2}\s*[-–]?\s*\d{0,2}[:.]?\d{0,2}\s*', '', full_txt)
+                time_str = " - ".join(sl["times"][:2]) if sl["times"] else ""
+                cab_match = re.search(r'(?:каб\.?\s*)?(\d{3}[а-яА-Я]?)\s*$', full_txt)
+                cab_str = cab_match.group(1) if cab_match else ""
+                subj_str = full_txt[:cab_match.start()].strip() if cab_match else full_txt
+                lessons_list.append({
+                    "num": f"0{sl['num']}",
+                    "subject": safe_text(subj_str),
+                    "time": safe_text(time_str),
+                    "cab": safe_text(cab_str)
+                })
+        else:
+            # Резервное разбиение, если левый столбец времени не захватился
+            blocks = []
+            curr = []
+            last_y = None
+            for ly, ltext in lines:
+                if GROUP_NAME.lower() in ltext.lower():
+                    continue
+                if last_y is not None and (ly - last_y) > 16:
+                    if curr:
+                        blocks.append(" ".join(curr))
+                    curr = []
+                last_y = ly
+                curr.append(ltext.strip())
+            if curr:
+                blocks.append(" ".join(curr))
+
+            for idx, btxt in enumerate(blocks):
+                cab_match = re.search(r'(?:каб\.?\s*)?(\d{3}[а-яА-Я]?)\s*$', btxt)
+                cab_str = cab_match.group(1) if cab_match else ""
+                subj_str = btxt[:cab_match.start()].strip() if cab_match else btxt
+                lessons_list.append({
+                    "num": f"0{idx + 1}",
+                    "subject": safe_text(subj_str),
+                    "time": "",
+                    "cab": safe_text(cab_str)
+                })
+
+    # Расчет размеров окна
+    row_height = 175
+    margin_x = 36
+    margin_y = 40
+    header_h = 165
+    body_h = max(210, len(lessons_list) * row_height + 35) if lessons_list else 210
+    height = margin_y * 2 + header_h + body_h + 75
+
+    img = Image.new("RGB", (width, height), bg_dark)
     draw = ImageDraw.Draw(img)
-    for y in range(height):
-        ratio = y / height
-        r = int(24 + (54 - 24) * ratio)
-        g = int(26 + (28 - 26) * ratio)
-        b = int(58 + (82 - 58) * ratio)
-        draw.line([(0, y), (width, y)], fill=(r, g, b))
 
-    font_header = get_font(42)
+    # Фоновая сетка HUD
+    for gx in range(0, width, 40):
+        draw.line([(gx, 0), (gx, height)], fill=(18, 16, 28), width=1)
+    for gy in range(0, height, 40):
+        draw.line([(0, gy), (width, gy)], fill=(18, 16, 28), width=1)
+
+    # Крупные шрифты
+    font_title = get_font(42)
     font_sub = get_font(28)
-    font_roman = get_font(34)
     font_subj = get_font(28)
-    font_time = get_font(22)
-    font_cab = get_font(24)
+    font_time = get_font(25)
+    font_cab = get_font(30)
+    font_tag = get_font(20)
 
-    # Шапка
-    draw.text((50, 45), f"ЮУГК • {GROUP_NAME}", fill=(255, 255, 255), font=font_header)
-    draw.text((50, 105), "расписание колледжа", fill=(190, 185, 220), font=font_sub)
-    draw.text((50, 165), f"{day_title.lower()}, {date_str}", fill=(220, 215, 245), font=font_sub)
+    win_x1, win_y1 = margin_x, margin_y
+    win_x2, win_y2 = width - margin_x, height - margin_y
 
-    # Главная карточка со скруглением
-    draw.rounded_rectangle(
-        [40, card_top, width - 40, card_top + card_height],
-        radius=28,
-        fill=(36, 30, 68),
-        outline=(95, 85, 145),
-        width=2
-    )
+    # Главное диалоговое HUD-окно
+    draw_hud_box(draw, [win_x1, win_y1, win_x2, win_y2], fill=hud_bg, outline=cp_red, cut=32, width=3)
+
+    # Верхний ярлык диалога
+    draw.rectangle([win_x1 + 32, win_y1, win_x1 + 330, win_y1 + 34], fill=cp_red)
+    draw.text((win_x1 + 48, win_y1 + 5), safe_text(f"DIALOG // {GROUP_NAME}"), fill=bg_dark, font=font_tag)
+
+    # Заголовок и дата (без точек, чтобы не было квадратиков)
+    draw.text((win_x1 + 35, win_y1 + 50), safe_text(f"ЮУГК - {GROUP_NAME}"), fill=cp_yellow, font=font_title)
+    draw.text((win_x1 + 35, win_y1 + 108), safe_text(f"{day_title.upper()}  {date_str.replace('.', ' ')}"), fill=cp_cyan, font=font_sub)
+
+    # Неоновый разделитель
+    sep_y = win_y1 + header_h
+    draw.line([(win_x1 + 25, sep_y), (win_x2 - 25, sep_y)], fill=cp_red, width=2)
+    draw.rectangle([win_x2 - 150, sep_y - 4, win_x2 - 25, sep_y + 4], fill=cp_cyan)
+
+    y_cur = sep_y + 24
 
     if not lessons_list:
-        draw.text((80, card_top + 70), f"На {day_title.lower()} ({date_str}) пар нет.", fill=(245, 245, 255), font=font_subj)
-        draw.text((80, card_top + 115), "Выходной или расписание ещё не выложили.", fill=(170, 165, 200), font=font_time)
+        draw.text((win_x1 + 40, y_cur + 40), "ПАР НЕ ОБНАРУЖЕНО", fill=cp_yellow, font=font_title)
+        draw.text((win_x1 + 40, y_cur + 100), "ВЫХОДНОЙ ИЛИ НЕТ ДАННЫХ", fill=cp_cyan, font=font_time)
     else:
-        for i, item in enumerate(lessons_list):
-            y_row = card_top + 25 + i * row_height
-            # Вертикальная цветная полоска слева
-            bar_color = (110, 220, 230) if i % 2 == 0 else (165, 120, 255)
-            draw.rounded_rectangle([65, y_row + 10, 71, y_row + row_height - 25], radius=3, fill=bar_color)
+        for idx, item in enumerate(lessons_list):
+            ry1 = y_cur
+            ry2 = y_cur + row_height - 18
 
-            # Римская цифра пары
-            draw.text((95, y_row + 35), item["num"], fill=(255, 255, 255), font=font_roman)
+            # Плашка реплики диалога (без римских цифр)
+            is_first = (idx == 0)
+            draw_hud_box(
+                draw,
+                [win_x1 + 25, ry1, win_x2 - 25, ry2],
+                fill=dialog_row_bg,
+                outline=cp_cyan if is_first else (150, 35, 58),
+                cut=18,
+                width=2
+            )
 
-            # Название предмета (перенос по строкам)
-            wrapped_subj = textwrap.wrap(item["subject"], width=28)[:2]
-            for line_i, s_line in enumerate(wrapped_subj):
-                draw.text((165, y_row + 12 + line_i * 34), s_line, fill=(255, 255, 255), font=font_subj)
+            # Желтая полоса выбора слева
+            draw.rectangle([win_x1 + 25, ry1 + 18, win_x1 + 34, ry2], fill=cp_yellow if is_first else cp_red)
 
-            # Время пары
-            if item["time"]:
-                draw.text((165, y_row + 88), item["time"], fill=(185, 180, 215), font=font_time)
+            # Номер пары (01, 02, 03) и время
+            header_line = f"{item['num']}   {item['time']}" if item["time"] else f"ПАРА {item['num']}"
+            draw.text((win_x1 + 52, ry1 + 16), header_line, fill=cp_cyan, font=font_time)
 
-            # Плашка с кабинетом справа
+            # Название предмета и преподаватель (крупно, в 2 строки)
+            wrapped = textwrap.wrap(item["subject"], width=26)[:2]
+            for li, line_txt in enumerate(wrapped):
+                draw.text((win_x1 + 52, ry1 + 54 + li * 38), line_txt, fill=cp_white, font=font_subj)
+
+            # Блок кабинета справа
             if item["cab"]:
-                cab_w, cab_h = 115, 46
-                cab_x = width - 40 - cab_w - 25
-                cab_y = y_row + 35
-                draw.rounded_rectangle([cab_x, cab_y, cab_x + cab_w, cab_y + cab_h], radius=22, fill=(225, 95, 95))
-                draw.text((cab_x + 28, cab_y + 8), item["cab"], fill=(255, 255, 255), font=font_cab)
+                cx1 = win_x2 - 185
+                cy1 = ry1 + 24
+                cx2 = win_x2 - 45
+                cy2 = ry2 - 24
+                draw_hud_box(draw, [cx1, cy1, cx2, cy2], fill=cp_red, outline=cp_yellow, cut=12, width=2)
+                draw.text((cx1 + 18, cy1 + 8), "КАБ", fill=cp_yellow, font=font_tag)
+                draw.text((cx1 + 18, cy1 + 36), item["cab"], fill=cp_white, font=font_cab)
 
-            # Разделительная линия между парами
-            if i < len(lessons_list) - 1:
-                draw.line([65, y_row + row_height - 8, width - 65, y_row + row_height - 8], fill=(65, 58, 105), width=2)
+            y_cur += row_height
 
-    # Подвал
-    footer_y = height - 85
-    count_txt = f"{len(lessons_list)} пар(ы)" if lessons_list else "Нет занятий"
-    draw.text((50, footer_y), count_txt, fill=(245, 245, 255), font=font_sub)
-    draw.text((50, footer_y + 38), "uugk.ru", fill=(170, 165, 200), font=font_time)
+    # Подвал окна
+    foot_y = win_y2 - 48
+    draw.text((win_x1 + 35, foot_y), f"ВСЕГО ПАР: {len(lessons_list)}", fill=cp_yellow, font=font_time)
+    draw.text((win_x2 - 210, foot_y), "UUGK RU", fill=cp_red, font=font_time)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
